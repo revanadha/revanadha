@@ -1,0 +1,31 @@
+{
+  "username": "revaandh",
+  "display_name": "REVAANDH",
+  "bio": "Developer. Working on PBO_E_REVAN-218 right now.",
+  "caption": "The monitor scrolls my latest commits; the shelf holds a book for each language I write.",
+  "links": [
+    {
+      "label": "GitHub",
+      "url": "https://github.com/revaandh"
+    }
+  ],
+  "max_projects": 4,
+  "fallback_projects": [
+    {
+      "name": "PBO_E_REVAN-218",
+      "description": "A project in progress.",
+      "stars": 0,
+      "url": "https://github.com/revaandh/PBO_E_REVAN-218",
+      "language": "Java"
+    }
+  ],
+  "fallback_languages": [],
+  "theme": {
+    "card_bg": "#11161d",
+    "card_border": "#21262d",
+    "accent": "#4ade80",
+    "text_primary": "#f0f6fc",
+    "text_secondary": "#8b949e",
+    "text_muted": "#6e7681"
+  }
+}
