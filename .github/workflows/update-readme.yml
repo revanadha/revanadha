@@ -27,7 +27,7 @@ jobs:
 
       - name: Generate Pixel Studio SVGs & README
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GH_STATS_TOKEN || secrets.GITHUB_TOKEN }}
         run: python scripts/generate.py
 
       - name: Commit and push updated assets

@@ -12,6 +12,7 @@ import hashlib
 import html
 import json
 import os
+import re
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -176,9 +177,18 @@ def http_json(url: str, headers: dict, payload: dict | None = None) -> dict | li
     data = json.dumps(payload).encode("utf-8") if payload is not None else None
     req = urllib.request.Request(url, data=data, headers=headers)
     try:
-        with urllib.request.urlopen(req, timeout=12) as resp:
+        with urllib.request.urlopen(req, timeout=15) as resp:
             return json.loads(resp.read().decode("utf-8"))
-    except Exception:
+    except urllib.error.HTTPError as e:
+        body = ""
+        try:
+            body = e.read().decode("utf-8", errors="ignore")[:300]
+        except Exception:
+            pass
+        print(f"[warn] HTTP {e.code} for {url}: {body}")
+        return None
+    except Exception as e:
+        print(f"[warn] Request failed for {url}: {e}")
         return None
 
 
@@ -220,6 +230,41 @@ def compute_streaks(days: list[dict]) -> tuple[int, int]:
     return current, best
 
 
+def fetch_public_contributions_fallback(username: str) -> tuple[list[list[dict]], int, int, int] | None:
+    """Fallback parser for public GitHub contribution calendar HTML when GraphQL is unavailable."""
+    url = f"https://github.com/users/{username}/contributions"
+    req = urllib.request.Request(url, headers={"User-Agent": "pixel-studio-readme"})
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            page = resp.read().decode("utf-8", errors="ignore")
+    except Exception as e:
+        print(f"[warn] Public contributions fallback failed: {e}")
+        return None
+
+    # Parse <td ... data-date="YYYY-MM-DD" ... data-level="0..4" ...>
+    cells = re.findall(
+        r'data-date="(\d{4}-\d{2}-\d{2})"[^>]*data-level="([0-4])"', page
+    )
+    if not cells:
+        return None
+
+    # Try to parse total contributions heading (e.g. "42 contributions in the last year")
+    total_match = re.search(r"([\d,]+)\s+contributions?\s+in\s+the\s+last\s+year", page)
+    total_year = int(total_match.group(1).replace(",", "")) if total_match else 0
+
+    by_date = {}
+    for dt_str, lvl_str in cells:
+        lvl = int(lvl_str)
+        by_date[dt_str] = {"date": dt_str, "level": lvl, "count": 1 if lvl > 0 else 0}
+
+    sorted_days = [by_date[k] for k in sorted(by_date.keys())]
+    cur_s, best_s = compute_streaks(sorted_days)
+
+    # Group into weeks (7 days each)
+    weeks = [sorted_days[i : i + 7] for i in range(0, len(sorted_days), 7)]
+    return weeks, cur_s, best_s, total_year
+
+
 def fetch_github_data(config: dict) -> dict:
     username = config["username"]
     token = os.environ.get("GITHUB_TOKEN", "").strip()
@@ -233,7 +278,7 @@ def fetch_github_data(config: dict) -> dict:
     data = {
         "username": username,
         "display_name": config.get("display_name", username.upper()),
-        "bio": config.get("bio", f"Developer."),
+        "bio": config.get("bio", "Developer."),
         "followers": 0,
         "repo_count": len(config.get("fallback_projects", [])),
         "total_stars": sum(p.get("stars", 0) for p in config.get("fallback_projects", [])),
@@ -250,8 +295,9 @@ def fetch_github_data(config: dict) -> dict:
     }
 
     # 1. Try GraphQL if token is present (gives full contribution calendar, commits, PRs)
+    gql_ok = False
     if token:
-        query = """
+        full_query = """
         query($login: String!) {
           user(login: $login) {
             name
@@ -287,12 +333,27 @@ def fetch_github_data(config: dict) -> dict:
           }
         }
         """
+        public_query = full_query.replace("restrictedContributionsCount", "")
+
         gql = http_json(
             "https://api.github.com/graphql",
             {**headers, "Content-Type": "application/json"},
-            {"query": query, "variables": {"login": username}},
+            {"query": full_query, "variables": {"login": username}},
         )
-        if isinstance(gql, dict) and gql.get("data", {}).get("user"):
+        if isinstance(gql, dict) and gql.get("errors"):
+            print(f"[warn] GraphQL full query errors: {gql['errors']}")
+            if not gql.get("data", {}).get("user"):
+                print("[info] Retrying GraphQL without restrictedContributionsCount...")
+                gql = http_json(
+                    "https://api.github.com/graphql",
+                    {**headers, "Content-Type": "application/json"},
+                    {"query": public_query, "variables": {"login": username}},
+                )
+                if isinstance(gql, dict) and gql.get("errors"):
+                    print(f"[warn] GraphQL public query errors: {gql['errors']}")
+
+        if isinstance(gql, dict) and (gql.get("data") or {}).get("user"):
+            gql_ok = True
             u = gql["data"]["user"]
             data["followers"] = u["followers"]["totalCount"]
             if u.get("bio") and not config.get("bio"):
@@ -306,7 +367,8 @@ def fetch_github_data(config: dict) -> dict:
 
             cc = u["contributionsCollection"]
             data["total_commits"] = (
-                cc["totalCommitContributions"] + cc["restrictedContributionsCount"]
+                cc.get("totalCommitContributions", 0)
+                + cc.get("restrictedContributionsCount", 0)
             )
             cal = cc["contributionCalendar"]
             data["this_year"] = cal["totalContributions"]
@@ -357,8 +419,10 @@ def fetch_github_data(config: dict) -> dict:
                 data["languages"] = langs[:12]
             if projects:
                 data["projects"] = projects[: config.get("max_projects", 4)]
-    else:
-        # 2. Fallback to public REST API (no token required, works if online)
+
+    # 2. Fallback to public REST API + public contributions calendar if GraphQL did not succeed
+    if not gql_ok:
+        print("[info] Using public REST API fallback...")
         user = http_json(f"https://api.github.com/users/{username}", headers)
         if isinstance(user, dict) and user.get("login"):
             data["followers"] = user.get("followers", 0)
@@ -399,6 +463,30 @@ def fetch_github_data(config: dict) -> dict:
                 if projects:
                     projects.sort(key=lambda x: x["stars"], reverse=True)
                     data["projects"] = projects[: config.get("max_projects", 4)]
+
+            pr_search = http_json(
+                f"https://api.github.com/search/issues?q=author:{username}+type:pr",
+                headers,
+            )
+            if isinstance(pr_search, dict) and "total_count" in pr_search:
+                data["total_prs"] = pr_search["total_count"]
+
+        pub_cal = fetch_public_contributions_fallback(username)
+        if pub_cal:
+            weeks, cur_s, best_s, total_year = pub_cal
+            data["calendar_weeks"] = weeks
+            data["current_streak"] = cur_s
+            data["best_streak"] = best_s
+            data["this_year"] = total_year
+            if data["total_commits"] == 0:
+                data["total_commits"] = total_year
+
+    print(
+        f"[info] Stats for @{username}: repos={data['repo_count']}, followers={data['followers']}, "
+        f"stars={data['total_stars']}, commits={data['total_commits']}, prs={data['total_prs']}, "
+        f"this_year={data['this_year']}, streak={data['current_streak']}d/{data['best_streak']}d, "
+        f"langs={len(data['languages'])}, projects={len(data['projects'])}"
+    )
 
     # 3. Fetch recent public commits via Events API (works with or without token)
     events = http_json(
