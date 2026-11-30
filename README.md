@@ -7,7 +7,7 @@
 </p>
 
 <p>
-  <a href="https://github.com/revaandh">GitHub</a>
+  <a href="https://github.com/revanadha">GitHub</a>
 </p>
 
 <p align="center">
